@@ -59,13 +59,13 @@ class _HomePageState extends State<HomePage> {
         'clickNode',
         {
           "text": "Get Screen Tree",
-        }, // The exact text on the button we want to click
+        },
       );
 
       if (success == true) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text("Successfully clicked via native code!"),
+            content: Text("Successfully clicked via native code"),
           ),
         );
       } else {
