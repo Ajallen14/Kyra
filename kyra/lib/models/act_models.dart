@@ -54,6 +54,31 @@ class ActResponse {
   };
 }
 
+/// Mirror of kyra-backend POST /plan response.
+class ActionPlan {
+  final String intentType;
+  final String? targetApp;
+  final String? query;
+  final String? subGoal;
+  final double latencyMs;
+
+  const ActionPlan({
+    required this.intentType,
+    this.targetApp,
+    this.query,
+    this.subGoal,
+    this.latencyMs = 0,
+  });
+
+  factory ActionPlan.fromJson(Map<String, dynamic> json) => ActionPlan(
+    intentType: json['intent_type'] as String,
+    targetApp: json['target_app'] as String?,
+    query: json['query'] as String?,
+    subGoal: json['sub_goal'] as String?,
+    latencyMs: (json['latency_ms'] as num?)?.toDouble() ?? 0,
+  );
+}
+
 class HealthResponse {
   final String status;
   final String model;

@@ -82,6 +82,46 @@ class AccessibilityBridge {
     }
   }
 
+  Future<bool> isAppInForeground(String appName) async {
+    try {
+      return await _channel.invokeMethod<bool>('isAppInForeground', {
+            'appName': appName,
+          }) ??
+          false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Hands [query] to the default search app (ACTION_WEB_SEARCH).
+  Future<bool> webSearch(String query) async {
+    try {
+      return await _channel.invokeMethod<bool>('webSearch', {'query': query}) ??
+          false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Opens in-app search where supported. Returns "opened_search",
+  /// "launched_only" (app opened, search not), or "not_found".
+  Future<String> mediaSearchInApp(
+    String appName,
+    String query, {
+    bool autoPlay = false,
+  }) async {
+    try {
+      return await _channel.invokeMethod<String>('mediaSearchInApp', {
+            'appName': appName,
+            'query': query,
+            'autoPlay': autoPlay,
+          }) ??
+          'not_found';
+    } on PlatformException {
+      return 'not_found';
+    }
+  }
+
   /// Launches an installed app by name; false when no app matches.
   Future<bool> launchApp(String appName) async {
     try {

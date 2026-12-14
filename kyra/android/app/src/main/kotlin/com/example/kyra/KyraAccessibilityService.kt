@@ -51,6 +51,8 @@ class KyraAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {}
 
+    fun currentPackage(): String? = rootInActiveWindow?.packageName?.toString()
+
     /** Serializes the active window in training format; refreshes [nodeMap]. */
     fun captureUiTree(): String {
         recycleSnapshot()

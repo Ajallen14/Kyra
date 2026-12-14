@@ -71,6 +71,18 @@ class ActResponse(BaseModel):
     model: str
 
 
+class PlanRequest(BaseModel):
+    prompt: str
+
+
+class PlanResponse(BaseModel):
+    intent_type: Literal["open_app", "media_play", "media_search", "web_search", "ui_task"]
+    target_app: str | None = None
+    query: str | None = None
+    sub_goal: str | None = None
+    latency_ms: float = 0.0
+
+
 class HealthResponse(BaseModel):
     status: str
     model: str

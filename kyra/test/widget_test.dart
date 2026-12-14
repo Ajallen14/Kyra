@@ -53,4 +53,18 @@ void main() {
       'submit': true,
     });
   });
+
+  test('ActionPlan parses planner JSON', () {
+    final plan = ActionPlan.fromJson({
+      'intent_type': 'media_play',
+      'target_app': 'Spotify',
+      'query': 'malar song',
+      'sub_goal': 'Play malar song',
+      'latency_ms': 786.0,
+    });
+    expect(plan.intentType, 'media_play');
+    expect(plan.targetApp, 'Spotify');
+    expect(plan.query, 'malar song');
+    expect(plan.subGoal, 'Play malar song');
+  });
 }

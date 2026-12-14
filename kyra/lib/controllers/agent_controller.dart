@@ -46,49 +46,71 @@ class AgentController extends ChangeNotifier {
     String? lastActionKey;
     var repeatCount = 0;
     try {
-      // Fast path: "open <app>" launches the app directly instead of hunting
-      // for its icon in a UI tree. Compound goals continue with the remainder.
-      final launchMatch = RegExp(
-        r'^\s*(open|launch)\s+(.+)$',
-        caseSensitive: false,
-      ).firstMatch(goal.trim());
-      if (launchMatch != null) {
-        final rest = launchMatch.group(2)!.trim();
-        final andSplit = RegExp(
-          r'^(.+?)\s+and\s+(.+)$',
+      // LLM planner first (POST /plan); regex intercept below is only the
+      // fallback for when the planner is unreachable.
+      final plan = await _api.planGoal(backendUrl, goal);
+      if (plan != null) {
+        _log(
+          StepLog.info(
+            0,
+            'Plan: ${plan.intentType} app=${plan.targetApp} query=${plan.query} '
+            '(${plan.latencyMs.toStringAsFixed(0)}ms)',
+          ),
+        );
+        final routed = await _routePlan(plan, goal);
+        effectiveGoal = routed.goal;
+        if (routed.done) {
+          notified = true;
+          return;
+        }
+      } else {
+        _log(
+          StepLog.info(0, 'Planner unavailable — using raw-goal heuristics'),
+        );
+        // Fast path: "open <app>" launches the app directly instead of hunting
+        // for its icon in a UI tree. Compound goals continue with the remainder.
+        final launchMatch = RegExp(
+          r'^\s*(open|launch)\s+(.+)$',
           caseSensitive: false,
-        ).firstMatch(rest);
-        final appName = (andSplit?.group(1) ?? rest).trim();
-        final remainder = andSplit?.group(2)?.trim();
+        ).firstMatch(goal.trim());
+        if (launchMatch != null) {
+          final rest = launchMatch.group(2)!.trim();
+          final andSplit = RegExp(
+            r'^(.+?)\s+and\s+(.+)$',
+            caseSensitive: false,
+          ).firstMatch(rest);
+          final appName = (andSplit?.group(1) ?? rest).trim();
+          final remainder = andSplit?.group(2)?.trim();
 
-        if (await _bridge.launchApp(appName)) {
-          if (remainder == null) {
+          if (await _bridge.launchApp(appName)) {
+            if (remainder == null) {
+              _log(
+                StepLog(
+                  step: 1,
+                  action: 'COMPLETE',
+                  success: true,
+                  message: 'COMPLETED — launched $appName',
+                  time: DateTime.now(),
+                ),
+              );
+              await _notify('Kyra: Goal completed');
+              return;
+            }
             _log(
-              StepLog(
-                step: 1,
-                action: 'COMPLETE',
-                success: true,
-                message: 'COMPLETED — launched $appName',
-                time: DateTime.now(),
+              StepLog.info(0, 'Launched $appName; continuing with: $remainder'),
+            );
+            effectiveGoal = remainder;
+            await Future.delayed(const Duration(milliseconds: 1500));
+          } else {
+            _log(
+              StepLog.info(
+                0,
+                'App not found: $appName — falling back to UI loop',
               ),
             );
-            await _notify('Kyra: Goal completed');
-            return;
           }
-          _log(
-            StepLog.info(0, 'Launched $appName; continuing with: $remainder'),
-          );
-          effectiveGoal = remainder;
-          await Future.delayed(const Duration(milliseconds: 1500));
-        } else {
-          _log(
-            StepLog.info(
-              0,
-              'App not found: $appName — falling back to UI loop',
-            ),
-          );
         }
-      }
+      } // end planner-unavailable fallback
 
       // Hide Kyra so the agent observes/acts on the target app, not this UI.
       await _bridge.moveTaskToBack();
@@ -318,6 +340,93 @@ class AgentController extends ChangeNotifier {
       await _bridge.bringAppToFront();
     } catch (_) {
       // best effort
+    }
+  }
+
+  /// Routes a planner result. Returns (done, goal): done=true means the run
+  /// is finished; otherwise the /act loop continues with goal as effectiveGoal.
+  Future<({bool done, String goal})> _routePlan(
+    ActionPlan plan,
+    String rawGoal,
+  ) async {
+    final fallbackGoal = plan.subGoal ?? rawGoal;
+
+    switch (plan.intentType) {
+      case 'open_app':
+        final app = plan.targetApp;
+        if (app != null && await _bridge.launchApp(app)) {
+          await _complete(1, 'COMPLETED — launched $app');
+          return (done: true, goal: fallbackGoal);
+        }
+        return (done: false, goal: fallbackGoal);
+
+      case 'web_search':
+        final query = plan.query;
+        if (query != null) {
+          if (plan.targetApp != null) {
+            await _bridge.launchApp(plan.targetApp!);
+            await Future.delayed(const Duration(milliseconds: 800));
+          }
+          if (await _bridge.webSearch(query)) {
+            await _complete(1, 'COMPLETED — web search: "$query"');
+            return (done: true, goal: fallbackGoal);
+          }
+          return (done: false, goal: plan.subGoal ?? 'Search for $query');
+        }
+        return (done: false, goal: fallbackGoal);
+
+      case 'media_play':
+      case 'media_search':
+        final app = plan.targetApp;
+        final query = plan.query;
+        if (app != null && query != null) {
+          final result = await _bridge.mediaSearchInApp(
+            app,
+            query,
+            autoPlay: plan.intentType == 'media_play',
+          );
+          if (result == 'opened_search' && plan.intentType == 'media_search') {
+            await _complete(1, 'COMPLETED — opened $app search for "$query"');
+            return (done: true, goal: fallbackGoal);
+          }
+          if (result != 'not_found') await _waitForAppReady();
+        }
+        return (done: false, goal: fallbackGoal);
+
+      case 'ui_task':
+        final app = plan.targetApp;
+        if (app != null && !await _bridge.isAppInForeground(app)) {
+          if (await _bridge.launchApp(app)) await _waitForAppReady();
+        }
+        return (done: false, goal: fallbackGoal);
+
+      default:
+        return (done: false, goal: fallbackGoal);
+    }
+  }
+
+  Future<void> _complete(int step, String message) async {
+    _log(
+      StepLog(
+        step: step,
+        action: 'COMPLETE',
+        success: true,
+        message: message,
+        time: DateTime.now(),
+      ),
+    );
+    await _notify('Kyra: Goal completed');
+  }
+
+  /// Polls capture until a window is readable (app still starting otherwise).
+  Future<void> _waitForAppReady() async {
+    for (var i = 0; i < 6; i++) {
+      try {
+        await _bridge.captureUiTree();
+        return;
+      } catch (_) {
+        await Future.delayed(const Duration(milliseconds: 500));
+      }
     }
   }
 

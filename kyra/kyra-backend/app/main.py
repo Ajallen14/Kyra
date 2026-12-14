@@ -9,7 +9,15 @@ from fastapi import FastAPI, HTTPException, Request
 from app import inference
 from app.config import settings
 from app.parser import parse_action
-from app.schemas import SYSTEM_PROMPT, ActRequest, ActResponse, HealthResponse
+from app.planner import generate_plan
+from app.schemas import (
+    SYSTEM_PROMPT,
+    ActRequest,
+    ActResponse,
+    HealthResponse,
+    PlanRequest,
+    PlanResponse,
+)
 
 
 @asynccontextmanager
@@ -61,6 +69,21 @@ async def act(payload: ActRequest, request: Request):
         latency_ms=(time.perf_counter() - start) * 1000,
         model=settings.model_name,
     )
+
+
+@app.post("/plan", response_model=PlanResponse)
+async def plan(payload: PlanRequest, request: Request):
+    try:
+        return await generate_plan(
+            request.app.state.client,
+            settings.inference_base_url,
+            settings.model_name,
+            payload.prompt,
+        )
+    except httpx.HTTPError as e:
+        raise HTTPException(status_code=502, detail=f"inference backend error: {e}") from e
+    except ValueError as e:
+        raise HTTPException(status_code=502, detail=str(e)) from e
 
 
 if __name__ == "__main__":

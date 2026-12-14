@@ -44,6 +44,24 @@ class KyraApiService {
     return ActResponse.fromJson(_decodeObject(resp));
   }
 
+  /// Asks the backend LLM planner to parse [prompt]. Returns null on any
+  /// failure (short timeout) so the caller can fall back to the raw goal.
+  Future<ActionPlan?> planGoal(String baseUrl, String prompt) async {
+    try {
+      final resp = await _client
+          .post(
+            Uri.parse('$baseUrl/plan'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({'prompt': prompt}),
+          )
+          .timeout(const Duration(seconds: 5));
+      if (resp.statusCode != 200) return null;
+      return ActionPlan.fromJson(_decodeObject(resp));
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<http.Response> _send(
     Future<http.Response> Function() run,
     String baseUrl,
