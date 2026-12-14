@@ -69,6 +69,19 @@ class AccessibilityBridge {
   Future<void> bringAppToFront() =>
       _channel.invokeMethod<void>('bringAppToFront');
 
+  /// Types into the focused (or first editable) input; false if none found.
+  Future<bool> typeIntoFocusedInput(String text, {bool submit = true}) async {
+    try {
+      return await _channel.invokeMethod<bool>('typeIntoFocusedInput', {
+            'text': text,
+            'submit': submit,
+          }) ??
+          false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
   /// Launches an installed app by name; false when no app matches.
   Future<bool> launchApp(String appName) async {
     try {

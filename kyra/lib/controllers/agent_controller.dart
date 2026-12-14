@@ -136,6 +136,59 @@ class AgentController extends ChangeNotifier {
           break;
         }
 
+        // Fast path: a focused input + a search goal means type & submit now
+        // instead of asking the CLICK-only model (it would just re-click the box).
+        final searchQuery = _searchQuery(effectiveGoal);
+        if (searchQuery != null && _hasFocusedEditable(tree)) {
+          final ok = await _bridge.typeIntoFocusedInput(searchQuery);
+          _log(
+            StepLog(
+              step: step,
+              action: 'TYPE',
+              success: ok,
+              message: ok
+                  ? 'COMPLETED — searched for "$searchQuery"'
+                  : 'Failed to type search query into focused input',
+              time: DateTime.now(),
+            ),
+          );
+          await _notify(
+            ok ? 'Kyra: Goal completed' : 'Kyra: Failed to type search query',
+          );
+          notified = true;
+          break;
+        }
+
+        // Generic type/enter goal with a focused input: type (no submit), then
+        // let the loop continue — the goal may still need a button tap next.
+        final typeText = _typeText(effectiveGoal);
+        if (typeText != null && _hasFocusedEditable(tree)) {
+          final ok = await _bridge.typeIntoFocusedInput(
+            typeText,
+            submit: false,
+          );
+          _log(
+            StepLog(
+              step: step,
+              action: 'TYPE',
+              success: ok,
+              message: ok
+                  ? 'Typed "$typeText" into focused input'
+                  : 'Failed to type into focused input',
+              time: DateTime.now(),
+            ),
+          );
+          if (!ok) {
+            await _notify('Kyra: Failed to type into focused input');
+            notified = true;
+            break;
+          }
+          if (step < maxSteps && !_cancelled) {
+            await Future.delayed(settleDelay);
+          }
+          continue;
+        }
+
         // Think.
         final ActResponse response;
         try {
@@ -267,6 +320,43 @@ class AgentController extends ChangeNotifier {
       // best effort
     }
   }
+
+  /// Extracts the query from "search (for) X (on google/chrome/the web)".
+  String? _searchQuery(String goal) {
+    final match = RegExp(
+      r'\bsearch(?:\s+for)?\s+(.+)$',
+      caseSensitive: false,
+    ).firstMatch(goal);
+    if (match == null) return null;
+    var query = match.group(1)!.trim();
+    query = query
+        .replaceAll(
+          RegExp(r'\s+on\s+(google|chrome|the web)\s*$', caseSensitive: false),
+          '',
+        )
+        .trim()
+        .replaceAll(RegExp(r'^"|"$'), '')
+        .trim();
+    return query.isEmpty ? null : query;
+  }
+
+  /// Extracts text from "type/enter/write X (into …)".
+  String? _typeText(String goal) {
+    final match = RegExp(
+      r'\b(?:type|enter|write)\s+(.+?)(?:\s+into\b.*)?$',
+      caseSensitive: false,
+    ).firstMatch(goal);
+    final text = match?.group(1)?.trim().replaceAll(RegExp(r'^"|"$'), '');
+    return (text == null || text.isEmpty) ? null : text;
+  }
+
+  bool _hasFocusedEditable(String tree) => tree
+      .split('\n')
+      .any(
+        (line) =>
+            line.contains('focused="true"') &&
+            (line.startsWith('<input') || line.contains('editable="true"')),
+      );
 
   /// True when a toggle relevant to the goal is already in the desired state.
   ///

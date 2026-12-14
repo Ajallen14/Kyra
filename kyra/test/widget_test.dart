@@ -36,4 +36,21 @@ void main() {
     expect(response.targetNodeId, isNull);
     expect(response.toActionJson(), {'action': 'COMPLETE'});
   });
+
+  test('TYPE response parses text/submit and round-trips', () {
+    final response = ActResponse.fromJson({
+      'action': 'TYPE',
+      'target_node_id': null,
+      'text': "today's weather",
+      'submit': true,
+      'latency_ms': 9.0,
+      'model': 'kyra-qwen35',
+    });
+    expect(response.text, "today's weather");
+    expect(response.toActionJson(), {
+      'action': 'TYPE',
+      'text': "today's weather",
+      'submit': true,
+    });
+  });
 }

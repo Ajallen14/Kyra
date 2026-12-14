@@ -41,6 +41,14 @@ class MainActivity : FlutterActivity() {
                         result.success(null)
                     }
 
+                    "typeIntoFocusedInput" -> {
+                        val text = call.argument<String>("text").orEmpty()
+                        val submit = call.argument<Boolean>("submit") ?: true
+                        withService(result) { service ->
+                            result.success(service.typeIntoFocusedInput(text, submit))
+                        }
+                    }
+
                     "launchApp" -> {
                         val appName = call.argument<String>("appName").orEmpty()
                         result.success(launchAppByName(appName))

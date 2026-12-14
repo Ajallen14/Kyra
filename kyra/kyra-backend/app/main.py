@@ -47,8 +47,9 @@ async def act(payload: ActRequest, request: Request):
     except ValueError as e:
         raise HTTPException(status_code=502, detail=str(e)) from e
 
-    if action.action == "CLICK" and not re.search(
-        rf'id="{re.escape(action.target_node_id)}"', payload.ui_tree
+    target_id = getattr(action, "target_node_id", None)
+    if target_id is not None and not re.search(
+        rf'id="{re.escape(target_id)}"', payload.ui_tree
     ):
         raise HTTPException(
             status_code=502,

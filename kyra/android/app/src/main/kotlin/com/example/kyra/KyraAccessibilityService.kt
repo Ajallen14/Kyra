@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
+import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
@@ -69,8 +70,74 @@ class KyraAccessibilityService : AccessibilityService() {
                     ?: return false to "missing target_node_id"
                 clickNode(id)
             }
-            else -> false to "unsupported action '$type' (backend schema v1 is CLICK-only)"
+            "TYPE" -> typeAction(action)
+            else -> false to "unsupported action '$type' (backend schema: CLICK/TYPE/COMPLETE)"
         }
+    }
+
+    /**
+     * Types [text] into the focused input (or first visible editable node).
+     * With [submit], also fires IME_ENTER (API 30+) so search bars submit.
+     */
+    fun typeIntoFocusedInput(text: String, submit: Boolean = true): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        val target = focused?.takeIf { it.isEditable } ?: findFirstEditable(root)
+        focused?.let { if (it !== target) it.recycle() }
+        if (target == null) return false
+
+        val set = setText(target, text)
+        if (set && submit) imeEnter(target)
+        target.recycle()
+        return set
+    }
+
+    private fun typeAction(action: Map<String, Any?>): Pair<Boolean, String> {
+        val text = action["text"]?.toString()
+            ?: return false to "missing text"
+        val submit = action["submit"] as? Boolean ?: true
+        val id = action["target_node_id"]?.toString()
+
+        if (id == null) {
+            return if (typeIntoFocusedInput(text, submit)) {
+                true to "typed into focused input"
+            } else {
+                false to "TYPE failed: no focused/editable input found"
+            }
+        }
+
+        val node = nodeMap[id]
+            ?: return false to "target_node_id '$id' not in last capture; recapture required"
+        if (!node.isEditable) return false to "node '$id' is not editable"
+
+        node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        if (!setText(node, text)) return false to "ACTION_SET_TEXT failed for id '$id'"
+        val entered = submit && imeEnter(node)
+        return true to "typed into id '$id'" + if (entered) " + IME_ENTER" else ""
+    }
+
+    private fun setText(node: AccessibilityNodeInfo, text: String): Boolean {
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+    private fun imeEnter(node: AccessibilityNodeInfo): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+
+    /** DFS for the first visible editable node; returned ref is owned by caller. */
+    private fun findFirstEditable(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        if (node.isVisibleToUser && node.isEditable) return node
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val found = findFirstEditable(child)
+            if (found === child) return found
+            child.recycle()
+            if (found != null) return found
+        }
+        return null
     }
 
     private fun clickNode(id: String): Pair<Boolean, String> {
@@ -139,6 +206,8 @@ class KyraAccessibilityService : AccessibilityService() {
         val className = node.className?.toString().orEmpty()
         return !textOf(node).isBlank() ||
             node.isClickable ||
+            node.isEditable ||
+            node.isFocused ||
             node.isCheckable ||
             node.viewIdResourceName != null ||
             className.endsWith("Button") ||
@@ -159,6 +228,8 @@ class KyraAccessibilityService : AccessibilityService() {
         sb.append('<').append(tag).append(" id=\"").append(id).append('"')
         shortResId(node.viewIdResourceName)?.let { sb.append(" res=\"").append(escape(it)).append('"') }
         if (node.isClickable) sb.append(" clickable=\"true\"")
+        if (node.isEditable) sb.append(" editable=\"true\"")
+        if (node.isFocused) sb.append(" focused=\"true\"")
         // Switch/toggle state so the client can tell e.g. Mobile data On vs Off.
         // Rows often aren't checkable themselves — probe descendants (depth <= 3).
         checkableState(node, 3)?.let { (checked, state) ->

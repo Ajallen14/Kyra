@@ -57,6 +57,9 @@ def main():
     # Parser self-checks (no server needed).
     assert parse_action('```json\n{"action":"CLICK","target_node_id":3}\n```').target_node_id == "3"
     assert parse_action('x {"action": "CLICK", "target_node_id": "7"} y').target_node_id == "7"
+    typed = parse_action('{"action": "TYPE", "text": "hi", "target_node_id": "3"}')
+    assert typed.action == "TYPE" and typed.text == "hi" and typed.submit is True
+    assert parse_action('{"action": "COMPLETE"}').action == "COMPLETE"
     print("parser self-checks OK")
 
     health = get("/health")

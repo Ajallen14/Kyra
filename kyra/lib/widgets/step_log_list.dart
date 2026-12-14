@@ -51,7 +51,7 @@ class _StepLogListState extends State<StepLogList> {
           null => const Icon(Icons.info_outline, color: Colors.grey),
         };
         final title = log.action != null
-            ? 'Step ${log.step} · ${log.action} id=${log.targetNodeId}'
+            ? 'Step ${log.step} · ${log.action}${log.targetNodeId != null ? ' id=${log.targetNodeId}' : ''}'
                   '${log.latencyMs != null ? ' · ${log.latencyMs!.toStringAsFixed(0)}ms' : ''}'
             : 'Step ${log.step}';
         return ListTile(
