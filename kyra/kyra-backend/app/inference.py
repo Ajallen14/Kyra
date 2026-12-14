@@ -18,6 +18,8 @@ async def chat(client: httpx.AsyncClient, base_url: str, model: str, system: str
         json={
             "model": model,
             "stream": False,
+            "think": False,
+            "keep_alive": "30m",
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},

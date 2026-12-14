@@ -44,6 +44,10 @@ app.*.map.json
 #kyra-backend
 *.gguf
 .env
+.env.example
 venv/
 __pycache__/
 training_data.jsonl
+
+#Files
+lib/config/app_config.dart

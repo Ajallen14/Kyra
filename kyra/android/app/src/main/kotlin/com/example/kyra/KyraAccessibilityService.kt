@@ -1,0 +1,215 @@
+package com.example.kyra
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.content.Intent
+import android.graphics.Path
+import android.graphics.Rect
+import android.os.Build
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+
+/**
+ * Captures the active window into the exact XML-like format the Kyra model was
+ * trained on (see kyra-backend/sample_data.jsonl) and executes backend actions
+ * against that snapshot:
+ *
+ *   <button id="0" clickable="true"></button>
+ *   <node id="1">Settings</node>
+ *   <node id="2" res="labelView">STANDARD BANK ID</node>
+ *
+ * Backend schema v1 (kyra-backend/app/schemas.py) is CLICK-only, so TYPE /
+ * SCROLL / BACK are rejected here rather than guessed.
+ */
+class KyraAccessibilityService : AccessibilityService() {
+
+    companion object {
+        @Volatile
+        var instance: KyraAccessibilityService? = null
+
+        // shortcut: cap tree size so a busy screen can't blow the model's 4096-token
+        // context; raise once tree pruning is smarter.
+        private const val MAX_NODES = 300
+    }
+
+    // Snapshot from the last captureUiTree(); keys are the serialized node ids.
+    private val nodeMap = LinkedHashMap<String, AccessibilityNodeInfo>()
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        instance = null
+        recycleSnapshot()
+        return super.onUnbind(intent)
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+
+    override fun onInterrupt() {}
+
+    /** Serializes the active window in training format; refreshes [nodeMap]. */
+    fun captureUiTree(): String {
+        recycleSnapshot()
+        val root = rootInActiveWindow ?: return ""
+        val builder = StringBuilder()
+        traverse(root, builder)
+        return builder.toString().trimEnd()
+    }
+
+    /** Returns (success, message). Only CLICK is supported by the backend schema. */
+    fun executeAction(action: Map<String, Any?>): Pair<Boolean, String> {
+        val type = (action["action"] as? String)?.uppercase()
+            ?: return false to "missing action"
+        return when (type) {
+            "CLICK" -> {
+                val id = action["target_node_id"]?.toString()
+                    ?: return false to "missing target_node_id"
+                clickNode(id)
+            }
+            else -> false to "unsupported action '$type' (backend schema v1 is CLICK-only)"
+        }
+    }
+
+    private fun clickNode(id: String): Pair<Boolean, String> {
+        val node = nodeMap[id]
+            ?: return false to "target_node_id '$id' not in last capture; recapture required"
+
+        // Walk up to the nearest clickable ancestor (text labels usually aren't clickable).
+        var target: AccessibilityNodeInfo? = node
+        var hops = 0
+        while (target != null && !target.isClickable && hops < 20) {
+            target = target.parent
+            hops++
+        }
+        if (target == null) {
+            // Compose/custom views often handle touches with no clickable node in the chain.
+            return if (dispatchTap(node)) {
+                true to "gesture tap on id '$id' (no clickable ancestor)"
+            } else {
+                false to "no clickable ancestor and gesture tap failed for id '$id'"
+            }
+        }
+
+        if (target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            return true to "ACTION_CLICK on id '$id'"
+        }
+        if (dispatchTap(target)) {
+            return true to "gesture tap on id '$id' (ACTION_CLICK rejected)"
+        }
+        return false to "click failed for id '$id'"
+    }
+
+    private fun dispatchTap(node: AccessibilityNodeInfo): Boolean {
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        if (rect.isEmpty) return false
+        val x = rect.centerX().toFloat()
+        val y = rect.centerY().toFloat()
+        if (x <= 0f || y <= 0f) return false
+
+        val path = Path().apply { moveTo(x, y) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 10L, 50L))
+            .build()
+        return dispatchGesture(gesture, null, null)
+    }
+
+    private fun traverse(node: AccessibilityNodeInfo, builder: StringBuilder) {
+        if (nodeMap.size >= MAX_NODES) return
+
+        val included = isIncluded(node)
+        if (included) {
+            val id = nodeMap.size.toString()
+            nodeMap[id] = node // ownership moves to the snapshot; recycled on next capture
+            builder.append(renderLine(node, id)).append('\n')
+        }
+
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            traverse(child, builder)
+        }
+        if (!included) node.recycle()
+    }
+
+    private fun isIncluded(node: AccessibilityNodeInfo): Boolean {
+        if (!node.isVisibleToUser) return false
+        val className = node.className?.toString().orEmpty()
+        return !textOf(node).isBlank() ||
+            node.isClickable ||
+            node.isCheckable ||
+            node.viewIdResourceName != null ||
+            className.endsWith("Button") ||
+            className.contains("EditText") ||
+            className.contains("Switch") ||
+            className.contains("CheckBox") ||
+            className.contains("ToggleButton")
+    }
+
+    private fun renderLine(node: AccessibilityNodeInfo, id: String): String {
+        val className = node.className?.toString().orEmpty()
+        val tag = when {
+            className.endsWith("Button") -> "button"
+            className.contains("EditText") -> "input"
+            else -> "node"
+        }
+        val sb = StringBuilder()
+        sb.append('<').append(tag).append(" id=\"").append(id).append('"')
+        shortResId(node.viewIdResourceName)?.let { sb.append(" res=\"").append(escape(it)).append('"') }
+        if (node.isClickable) sb.append(" clickable=\"true\"")
+        // Switch/toggle state so the client can tell e.g. Mobile data On vs Off.
+        // Rows often aren't checkable themselves — probe descendants (depth <= 3).
+        checkableState(node, 3)?.let { (checked, state) ->
+            sb.append(" checked=\"").append(checked).append('"')
+            if (state.isNotBlank()) sb.append(" state=\"").append(escape(state)).append('"')
+        }
+        val text = escape(textOf(node))
+        sb.append('>').append(text).append("</").append(tag).append('>')
+        return sb.toString()
+    }
+
+    /** (isChecked, stateDescription) for this node or nearest checkable descendant. */
+    private fun checkableState(node: AccessibilityNodeInfo, depth: Int): Pair<Boolean, String>? {
+        if (node.isCheckable) return node.isChecked to stateDescriptionOf(node)
+        if (depth <= 0) return null
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val found = checkableState(child, depth - 1)
+            child.recycle()
+            if (found != null) return found
+        }
+        return null
+    }
+
+    private fun stateDescriptionOf(node: AccessibilityNodeInfo): String =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            node.stateDescription?.toString().orEmpty()
+        } else {
+            ""
+        }
+
+    private fun textOf(node: AccessibilityNodeInfo): String =
+        node.text?.toString()?.takeIf { it.isNotBlank() }
+            ?: node.contentDescription?.toString().orEmpty()
+
+    private fun shortResId(viewIdResourceName: String?): String? {
+        if (viewIdResourceName.isNullOrBlank()) return null
+        // "com.example:id/view_cards" -> "view_cards"; fallback: after last '/'.
+        return viewIdResourceName.substringAfter(":id/")
+            .substringAfterLast('/')
+            .takeIf { it.isNotBlank() }
+    }
+
+    private fun escape(value: String): String = value
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+
+    private fun recycleSnapshot() {
+        nodeMap.values.forEach { it.recycle() }
+        nodeMap.clear()
+    }
+}

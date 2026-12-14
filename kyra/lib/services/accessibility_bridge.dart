@@ -1,0 +1,71 @@
+import 'package:flutter/services.dart';
+
+class AccessibilityBridgeException implements Exception {
+  final String message;
+  const AccessibilityBridgeException(this.message);
+
+  @override
+  String toString() => message;
+}
+
+/// Typed wrapper around the `com.kyra/accessibility` MethodChannel
+/// (implemented by MainActivity.kt + KyraAccessibilityService.kt).
+class AccessibilityBridge {
+  static const _channel = MethodChannel('com.kyra/accessibility');
+
+  Future<bool> isServiceEnabled() async {
+    try {
+      return await _channel.invokeMethod<bool>('isServiceEnabled') ?? false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  Future<void> openAccessibilitySettings() =>
+      _channel.invokeMethod<void>('openAccessibilitySettings');
+
+  Future<String> captureUiTree() async {
+    try {
+      final tree = await _channel.invokeMethod<String>('captureUiTree');
+      if (tree == null || tree.isEmpty) {
+        throw const AccessibilityBridgeException(
+          'Empty UI tree — is another app in the foreground?',
+        );
+      }
+      return tree;
+    } on PlatformException catch (e) {
+      throw AccessibilityBridgeException(
+        e.message ?? 'captureUiTree failed (${e.code})',
+      );
+    }
+  }
+
+  Future<({bool success, String message})> executeAction(
+    Map<String, dynamic> action,
+  ) async {
+    try {
+      final result = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+        'executeAction',
+        {'action': action},
+      );
+      return (
+        success: result?['success'] as bool? ?? false,
+        message: result?['message'] as String? ?? 'no message from native side',
+      );
+    } on PlatformException catch (e) {
+      return (
+        success: false,
+        message: e.message ?? 'executeAction failed (${e.code})',
+      );
+    }
+  }
+
+  Future<void> moveTaskToBack() =>
+      _channel.invokeMethod<void>('moveTaskToBack');
+
+  Future<void> showToast(String message) =>
+      _channel.invokeMethod<void>('showToast', {'message': message});
+
+  Future<void> bringAppToFront() =>
+      _channel.invokeMethod<void>('bringAppToFront');
+}

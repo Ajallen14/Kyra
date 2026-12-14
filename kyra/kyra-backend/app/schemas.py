@@ -1,6 +1,6 @@
-from typing import Any, Literal
+from typing import Annotated, Any, Literal, Union
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, TypeAdapter, field_validator
 
 # Exact strings from ./sample_data.jsonl (the only format the model was trained on).
 SYSTEM_PROMPT = (
@@ -22,9 +22,8 @@ class ActRequest(BaseModel):
         return prompt
 
 
-class Action(BaseModel):
-    # Every row in training_data.jsonl is CLICK; reject anything else until
-    # a model is trained on other action types.
+class ClickAction(BaseModel):
+    # The only action in training_data.jsonl; target_node_id is required.
     action: Literal["CLICK"]
     target_node_id: str
 
@@ -34,7 +33,20 @@ class Action(BaseModel):
         return str(v) if isinstance(v, int) else v
 
 
-class ActResponse(Action):
+class CompleteAction(BaseModel):
+    # Terminal action: goal achieved, nothing to execute. DONE is an alias.
+    # NOTE: the current CLICK-only fine-tuned model never emits this yet;
+    # the client also detects completion from switch state (see agent_controller).
+    action: Literal["COMPLETE", "DONE"]
+
+
+Action = Annotated[Union[ClickAction, CompleteAction], Field(discriminator="action")]
+action_adapter: TypeAdapter[Action] = TypeAdapter(Action)
+
+
+class ActResponse(BaseModel):
+    action: Literal["CLICK", "COMPLETE", "DONE"]
+    target_node_id: str | None = None
     latency_ms: float
     model: str
 

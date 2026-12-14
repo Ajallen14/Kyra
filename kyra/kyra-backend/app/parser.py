@@ -3,7 +3,7 @@ import re
 
 from pydantic import ValidationError
 
-from app.schemas import Action
+from app.schemas import Action, action_adapter
 
 _FENCE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.DOTALL)
 
@@ -28,7 +28,7 @@ def parse_action(raw: str) -> Action:
         except json.JSONDecodeError:
             continue
         try:
-            return Action.model_validate(data)
+            return action_adapter.validate_python(data)
         except ValidationError:
             continue
     raise ValueError(f"no valid action JSON found in model output: {raw[:200]!r}")

@@ -47,7 +47,9 @@ async def act(payload: ActRequest, request: Request):
     except ValueError as e:
         raise HTTPException(status_code=502, detail=str(e)) from e
 
-    if not re.search(rf'id="{re.escape(action.target_node_id)}"', payload.ui_tree):
+    if action.action == "CLICK" and not re.search(
+        rf'id="{re.escape(action.target_node_id)}"', payload.ui_tree
+    ):
         raise HTTPException(
             status_code=502,
             detail=f"model returned target_node_id {action.target_node_id!r} not present in ui_tree",

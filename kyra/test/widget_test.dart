@@ -1,30 +1,39 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-
-import 'package:kyra/main.dart';
+import 'package:kyra/models/act_models.dart';
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
+  test('ActRequest omits empty history, sends backend field names', () {
+    final json = const ActRequest(
+      goal: 'Click on Login',
+      uiTree: '<node id="1"/>',
+    ).toJson();
+    expect(json, {'goal': 'Click on Login', 'ui_tree': '<node id="1"/>'});
+  });
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+  test('ActResponse parses backend JSON and round-trips to action map', () {
+    final response = ActResponse.fromJson({
+      'action': 'CLICK',
+      'target_node_id': '15',
+      'latency_ms': 842.5,
+      'model': 'kyra-qwen35',
+    });
+    expect(response.targetNodeId, '15');
+    expect(response.latencyMs, 842.5);
+    expect(response.toActionJson(), {
+      'action': 'CLICK',
+      'target_node_id': '15',
+    });
+  });
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
-
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+  test('COMPLETE response parses with null target and is terminal', () {
+    final response = ActResponse.fromJson({
+      'action': 'COMPLETE',
+      'target_node_id': null,
+      'latency_ms': 12.0,
+      'model': 'kyra-qwen35',
+    });
+    expect(response.isComplete, isTrue);
+    expect(response.targetNodeId, isNull);
+    expect(response.toActionJson(), {'action': 'COMPLETE'});
   });
 }
