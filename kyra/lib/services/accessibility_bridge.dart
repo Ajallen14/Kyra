@@ -68,4 +68,16 @@ class AccessibilityBridge {
 
   Future<void> bringAppToFront() =>
       _channel.invokeMethod<void>('bringAppToFront');
+
+  /// Launches an installed app by name; false when no app matches.
+  Future<bool> launchApp(String appName) async {
+    try {
+      return await _channel.invokeMethod<bool>('launchApp', {
+            'appName': appName,
+          }) ??
+          false;
+    } on PlatformException {
+      return false;
+    }
+  }
 }

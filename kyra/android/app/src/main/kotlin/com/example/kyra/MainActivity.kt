@@ -41,6 +41,11 @@ class MainActivity : FlutterActivity() {
                         result.success(null)
                     }
 
+                    "launchApp" -> {
+                        val appName = call.argument<String>("appName").orEmpty()
+                        result.success(launchAppByName(appName))
+                    }
+
                     "captureUiTree" -> withService(result) { service ->
                         result.success(service.captureUiTree())
                     }
@@ -69,6 +74,30 @@ class MainActivity : FlutterActivity() {
         } else {
             block(service)
         }
+    }
+
+    /**
+     * Launches an installed app by display name: exact label match first, then
+     * substring either way (so "Google Chrome" matches the "Chrome" label).
+     */
+    private fun launchAppByName(name: String): Boolean {
+        val target = name.trim().lowercase()
+        if (target.isEmpty()) return false
+
+        val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = packageManager.queryIntentActivities(query, 0)
+        val match = apps.firstOrNull {
+            it.loadLabel(packageManager).toString().lowercase() == target
+        } ?: apps.firstOrNull {
+            val label = it.loadLabel(packageManager).toString().lowercase()
+            label.isNotEmpty() && (label.contains(target) || target.contains(label))
+        } ?: return false
+
+        val launchIntent = packageManager.getLaunchIntentForPackage(match.activityInfo.packageName)
+            ?: return false
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        startActivity(launchIntent)
+        return true
     }
 
     private fun bringAppToFront() {

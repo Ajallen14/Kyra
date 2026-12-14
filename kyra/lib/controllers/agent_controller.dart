@@ -42,7 +42,54 @@ class AgentController extends ChangeNotifier {
     notifyListeners();
 
     var notified = false;
+    var effectiveGoal = goal;
+    String? lastActionKey;
+    var repeatCount = 0;
     try {
+      // Fast path: "open <app>" launches the app directly instead of hunting
+      // for its icon in a UI tree. Compound goals continue with the remainder.
+      final launchMatch = RegExp(
+        r'^\s*(open|launch)\s+(.+)$',
+        caseSensitive: false,
+      ).firstMatch(goal.trim());
+      if (launchMatch != null) {
+        final rest = launchMatch.group(2)!.trim();
+        final andSplit = RegExp(
+          r'^(.+?)\s+and\s+(.+)$',
+          caseSensitive: false,
+        ).firstMatch(rest);
+        final appName = (andSplit?.group(1) ?? rest).trim();
+        final remainder = andSplit?.group(2)?.trim();
+
+        if (await _bridge.launchApp(appName)) {
+          if (remainder == null) {
+            _log(
+              StepLog(
+                step: 1,
+                action: 'COMPLETE',
+                success: true,
+                message: 'COMPLETED — launched $appName',
+                time: DateTime.now(),
+              ),
+            );
+            await _notify('Kyra: Goal completed');
+            return;
+          }
+          _log(
+            StepLog.info(0, 'Launched $appName; continuing with: $remainder'),
+          );
+          effectiveGoal = remainder;
+          await Future.delayed(const Duration(milliseconds: 1500));
+        } else {
+          _log(
+            StepLog.info(
+              0,
+              'App not found: $appName — falling back to UI loop',
+            ),
+          );
+        }
+      }
+
       // Hide Kyra so the agent observes/acts on the target app, not this UI.
       await _bridge.moveTaskToBack();
 
@@ -73,7 +120,7 @@ class AgentController extends ChangeNotifier {
 
         // Client-side completion: switch already in the goal's desired state.
         // (The CLICK-only model cannot emit COMPLETE yet — see _goalSatisfied.)
-        if (_goalSatisfied(tree, goal)) {
+        if (_goalSatisfied(tree, effectiveGoal)) {
           _log(
             StepLog(
               step: step,
@@ -94,7 +141,7 @@ class AgentController extends ChangeNotifier {
         try {
           response = await _api.act(
             backendUrl,
-            ActRequest(goal: goal, uiTree: tree),
+            ActRequest(goal: effectiveGoal, uiTree: tree),
           );
         } catch (e) {
           _log(
@@ -130,6 +177,34 @@ class AgentController extends ChangeNotifier {
         if (_cancelled) {
           _log(
             StepLog.info(step, 'Stopped before executing ${response.action}'),
+          );
+          notified = true;
+          break;
+        }
+
+        // Stagnation guard: same action+target 3x in a row means the taps aren't
+        // changing the screen (e.g. target not actually clickable/visible).
+        final actionKey = '${response.action}:${response.targetNodeId}';
+        if (actionKey == lastActionKey) {
+          repeatCount++;
+        } else {
+          lastActionKey = actionKey;
+          repeatCount = 1;
+        }
+        if (repeatCount >= 3) {
+          _log(
+            StepLog(
+              step: step,
+              action: response.action,
+              targetNodeId: response.targetNodeId,
+              latencyMs: response.latencyMs,
+              success: false,
+              message: 'Stopped: agent stuck repeating the same action',
+              time: DateTime.now(),
+            ),
+          );
+          await _notify(
+            'Kyra: Stopped — agent stuck repeating the same action',
           );
           notified = true;
           break;
