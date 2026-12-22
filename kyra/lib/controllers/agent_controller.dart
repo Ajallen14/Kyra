@@ -45,10 +45,12 @@ class AgentController extends ChangeNotifier {
     var effectiveGoal = goal;
     String? lastActionKey;
     var repeatCount = 0;
+    String? previousTree;
     try {
       // LLM planner first (POST /plan); regex intercept below is only the
       // fallback for when the planner is unreachable.
-      final plan = await _api.planGoal(backendUrl, goal);
+      final planResult = await _api.planGoal(backendUrl, goal);
+      final plan = planResult.plan;
       if (plan != null) {
         _log(
           StepLog.info(
@@ -65,7 +67,10 @@ class AgentController extends ChangeNotifier {
         }
       } else {
         _log(
-          StepLog.info(0, 'Planner unavailable — using raw-goal heuristics'),
+          StepLog.info(
+            0,
+            'Planner unavailable (${planResult.error ?? 'unknown'}) — using raw-goal heuristics',
+          ),
         );
         // Fast path: "open <app>" launches the app directly instead of hunting
         // for its icon in a UI tree. Compound goals continue with the remainder.
@@ -214,9 +219,12 @@ class AgentController extends ChangeNotifier {
         // Think.
         final ActResponse response;
         try {
+          final history = _history.length > 5
+              ? _history.sublist(_history.length - 5)
+              : _history;
           response = await _api.act(
             backendUrl,
-            ActRequest(goal: effectiveGoal, uiTree: tree),
+            ActRequest(goal: effectiveGoal, uiTree: tree, history: history),
           );
         } catch (e) {
           _log(
@@ -257,6 +265,12 @@ class AgentController extends ChangeNotifier {
           break;
         }
 
+        // Route non-CLICK/TYPE actions directly to native.
+        final routed = await _dispatchNonClickAction(response, step, tree);
+        if (routed) {
+          continue;
+        }
+
         // Stagnation guard: same action+target 3x in a row means the taps aren't
         // changing the screen (e.g. target not actually clickable/visible).
         final actionKey = '${response.action}:${response.targetNodeId}';
@@ -285,9 +299,17 @@ class AgentController extends ChangeNotifier {
           break;
         }
 
-        // Act.
-        final result = await _bridge.executeAction(response.toActionJson());
-        _history.add(response.toActionJson());
+        // Act. On the 2nd identical click with an unchanged screen, escalate
+        // to a forced coordinate tap before the 3rd strike aborts the run.
+        final forceGesture =
+            repeatCount == 2 && previousTree != null && tree == previousTree;
+        final actionJson = {
+          ...response.toActionJson(),
+          if (forceGesture) 'force_gesture': true,
+        };
+        final result = await _bridge.executeAction(actionJson);
+        _history.add(actionJson);
+        previousTree = tree;
         _log(
           StepLog(
             step: step,
@@ -418,6 +440,93 @@ class AgentController extends ChangeNotifier {
     await _notify('Kyra: Goal completed');
   }
 
+  /// Handles actions that don't target a specific UI node id.
+  /// Returns true if handled (so the main loop continues to the next step).
+  Future<bool> _dispatchNonClickAction(
+    ActResponse response,
+    int step,
+    String tree,
+  ) async {
+    switch (response.action) {
+      case 'SCROLL':
+        final direction = (response.direction ?? 'down').toLowerCase();
+        final actionJson = {'action': 'SCROLL', 'direction': direction};
+        final result = await _bridge.executeAction(actionJson);
+        _history.add(actionJson);
+        _log(
+          StepLog(
+            step: step,
+            action: 'SCROLL',
+            latencyMs: response.latencyMs,
+            success: result.success,
+            message: result.message,
+            time: DateTime.now(),
+          ),
+        );
+        if (step < maxSteps && !_cancelled) {
+          await Future.delayed(settleDelay);
+        }
+        return true;
+
+      case 'OPEN_APP':
+        final appName = response.appName?.trim() ?? '';
+        final ok = appName.isNotEmpty && await _bridge.launchApp(appName);
+        _history.add({'action': 'OPEN_APP', 'app_name': appName});
+        _log(
+          StepLog(
+            step: step,
+            action: 'OPEN_APP',
+            latencyMs: response.latencyMs,
+            success: ok,
+            message: ok ? 'Launched $appName' : 'App not found: $appName',
+            time: DateTime.now(),
+          ),
+        );
+        if (ok) await _waitForAppReady();
+        return true;
+
+      case 'BACK':
+      case 'HOME':
+        final actionJson = {'action': response.action};
+        final result = await _bridge.executeAction(actionJson);
+        _history.add(actionJson);
+        _log(
+          StepLog(
+            step: step,
+            action: response.action,
+            latencyMs: response.latencyMs,
+            success: result.success,
+            message: result.message,
+            time: DateTime.now(),
+          ),
+        );
+        if (step < maxSteps && !_cancelled) {
+          await Future.delayed(settleDelay);
+        }
+        return true;
+
+      case 'WAIT':
+        _history.add({'action': 'WAIT'});
+        _log(
+          StepLog(
+            step: step,
+            action: 'WAIT',
+            latencyMs: response.latencyMs,
+            success: true,
+            message: 'Waiting 1000ms for screen to settle',
+            time: DateTime.now(),
+          ),
+        );
+        if (step < maxSteps && !_cancelled) {
+          await Future.delayed(const Duration(milliseconds: 1000));
+        }
+        return true;
+
+      default:
+        return false;
+    }
+  }
+
   /// Polls capture until a window is readable (app still starting otherwise).
   Future<void> _waitForAppReady() async {
     for (var i = 0; i < 6; i++) {
@@ -467,7 +576,6 @@ class AgentController extends ChangeNotifier {
             (line.startsWith('<input') || line.contains('editable="true"')),
       );
 
-  /// True when a toggle relevant to the goal is already in the desired state.
   ///
   /// shortcut: heuristic over the serialized tree — goal must be phrased
   /// "turn on/off THING" and a `checked="…"` node with THING in its own or a

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -44,21 +45,34 @@ class KyraApiService {
     return ActResponse.fromJson(_decodeObject(resp));
   }
 
-  /// Asks the backend LLM planner to parse [prompt]. Returns null on any
-  /// failure (short timeout) so the caller can fall back to the raw goal.
-  Future<ActionPlan?> planGoal(String baseUrl, String prompt) async {
+  /// Asks the backend LLM planner to parse [prompt].
+  /// Returns (plan: null, error: reason) on any failure so the caller can log
+  /// why and fall back to the raw goal.
+  Future<({ActionPlan? plan, String? error})> planGoal(
+    String baseUrl,
+    String prompt,
+  ) async {
+    final http.Response resp;
     try {
-      final resp = await _client
+      resp = await _client
           .post(
             Uri.parse('$baseUrl/plan'),
             headers: {'Content-Type': 'application/json'},
             body: jsonEncode({'prompt': prompt}),
           )
-          .timeout(const Duration(seconds: 5));
-      if (resp.statusCode != 200) return null;
-      return ActionPlan.fromJson(_decodeObject(resp));
+          .timeout(const Duration(seconds: 15));
+    } on TimeoutException {
+      return (plan: null, error: 'timeout after 15s');
+    } catch (e) {
+      return (plan: null, error: 'network error: $e');
+    }
+    if (resp.statusCode != 200) {
+      return (plan: null, error: 'HTTP ${resp.statusCode}');
+    }
+    try {
+      return (plan: ActionPlan.fromJson(_decodeObject(resp)), error: null);
     } catch (_) {
-      return null;
+      return (plan: null, error: 'invalid plan JSON');
     }
   }
 

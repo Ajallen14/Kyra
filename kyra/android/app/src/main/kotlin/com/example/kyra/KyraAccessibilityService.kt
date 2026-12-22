@@ -62,7 +62,7 @@ class KyraAccessibilityService : AccessibilityService() {
         return builder.toString().trimEnd()
     }
 
-    /** Returns (success, message). Only CLICK is supported by the backend schema. */
+    /** Returns (success, message). Handles all schema v2 actions. */
     fun executeAction(action: Map<String, Any?>): Pair<Boolean, String> {
         val type = (action["action"] as? String)?.uppercase()
             ?: return false to "missing action"
@@ -70,10 +70,30 @@ class KyraAccessibilityService : AccessibilityService() {
             "CLICK" -> {
                 val id = action["target_node_id"]?.toString()
                     ?: return false to "missing target_node_id"
-                clickNode(id)
+                val forceGesture = action["force_gesture"] as? Boolean ?: false
+                clickNode(id, forceGesture)
+            }
+            "LONG_PRESS" -> {
+                val id = action["target_node_id"]?.toString()
+                    ?: return false to "missing target_node_id"
+                val forceGesture = action["force_gesture"] as? Boolean ?: false
+                longPressNode(id, forceGesture)
             }
             "TYPE" -> typeAction(action)
-            else -> false to "unsupported action '$type' (backend schema: CLICK/TYPE/COMPLETE)"
+            "SCROLL" -> {
+                val direction = action["direction"]?.toString()
+                    ?: return false to "missing direction"
+                scrollScreen(direction)
+            }
+            "BACK" -> {
+                performGlobalAction(GLOBAL_ACTION_BACK)
+                true to "GLOBAL_ACTION_BACK"
+            }
+            "HOME" -> {
+                performGlobalAction(GLOBAL_ACTION_HOME)
+                true to "GLOBAL_ACTION_HOME"
+            }
+            else -> false to "unsupported action '$type' (backend schema v2)"
         }
     }
 
@@ -142,9 +162,18 @@ class KyraAccessibilityService : AccessibilityService() {
         return null
     }
 
-    private fun clickNode(id: String): Pair<Boolean, String> {
+    private fun clickNode(id: String, forceGesture: Boolean = false): Pair<Boolean, String> {
         val node = nodeMap[id]
             ?: return false to "target_node_id '$id' not in last capture; recapture required"
+
+        // Escalation path: skip ACTION_CLICK entirely and tap the node's center.
+        if (forceGesture) {
+            return if (dispatchTap(node)) {
+                true to "GESTURE_TAP on id '$id' (forced coordinate tap)"
+            } else {
+                false to "forced gesture tap failed for id '$id'"
+            }
+        }
 
         // Walk up to the nearest clickable ancestor (text labels usually aren't clickable).
         var target: AccessibilityNodeInfo? = node
@@ -169,6 +198,71 @@ class KyraAccessibilityService : AccessibilityService() {
             return true to "gesture tap on id '$id' (ACTION_CLICK rejected)"
         }
         return false to "click failed for id '$id'"
+    }
+
+    private fun longPressNode(id: String, forceGesture: Boolean = false): Pair<Boolean, String> {
+        val node = nodeMap[id]
+            ?: return false to "target_node_id '$id' not in last capture; recapture required"
+
+        if (!forceGesture) {
+            var target: AccessibilityNodeInfo? = node
+            var hops = 0
+            while (target != null && !target.isClickable && hops < 20) {
+                target = target.parent
+                hops++
+            }
+            val clickable = target ?: node
+            if (clickable.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
+                return true to "ACTION_LONG_CLICK on id '$id'"
+            }
+        }
+        // Fallback: press-and-hold ~600ms at the node's center bounds.
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        if (rect.isEmpty) return false to "long press failed for id '$id' (empty bounds)"
+        val x = rect.centerX().toFloat()
+        val y = rect.centerY().toFloat()
+        if (x <= 0f || y <= 0f) return false to "long press failed for id '$id' (bad bounds)"
+
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 600L)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return if (dispatchGesture(gesture, null, null)) {
+            true to "GESTURE_LONG_PRESS on id '$id' (forced)"
+        } else {
+            false to "long press gesture failed for id '$id'"
+        }
+    }
+
+    /**
+     * Scrolls content via swipe gestures.
+     * "down" = scroll content down (swipe finger up bottom->top)
+     * "up" = scroll content up (swipe finger down top->bottom)
+     * "right" = scroll content right (swipe finger left right->left)
+     * "left" = scroll content left (swipe finger right left->right)
+     */
+    private fun scrollScreen(direction: String): Pair<Boolean, String> {
+        val dm = resources.displayMetrics
+        val width = dm.widthPixels.toFloat()
+        val height = dm.heightPixels.toFloat()
+        val (x0, y0, x1, y1) = when (direction.lowercase()) {
+            "down" -> arrayOf(width / 2, height * 0.75f, width / 2, height * 0.25f)
+            "up" -> arrayOf(width / 2, height * 0.25f, width / 2, height * 0.75f)
+            "right" -> arrayOf(width * 0.75f, height / 2, width * 0.25f, height / 2)
+            "left" -> arrayOf(width * 0.25f, height / 2, width * 0.75f, height / 2)
+            else -> return false to "unsupported direction '$direction'"
+        }
+        val path = Path().apply {
+            moveTo(x0, y0)
+            lineTo(x1, y1)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 400L)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return if (dispatchGesture(gesture, null, null)) {
+            true to "SCROLL $direction via gesture"
+        } else {
+            false to "scroll $direction failed"
+        }
     }
 
     private fun dispatchTap(node: AccessibilityNodeInfo): Boolean {

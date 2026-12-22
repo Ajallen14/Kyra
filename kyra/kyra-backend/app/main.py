@@ -23,6 +23,17 @@ from app.schemas import (
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.client = httpx.AsyncClient(timeout=settings.inference_timeout_seconds)
+    # Pre-compile the /plan JSON-schema grammar now (~5s) so the first phone
+    # request doesn't pay for it. Best-effort: /plan still works cold.
+    try:
+        await generate_plan(
+            app.state.client,
+            settings.inference_base_url,
+            settings.model_name,
+            "open Chrome",
+        )
+    except Exception:
+        pass
     yield
     await app.state.client.aclose()
 
@@ -55,14 +66,14 @@ async def act(payload: ActRequest, request: Request):
     except ValueError as e:
         raise HTTPException(status_code=502, detail=str(e)) from e
 
+    # Only validate target_node_id for actions that carry one.
     target_id = getattr(action, "target_node_id", None)
-    if target_id is not None and not re.search(
-        rf'id="{re.escape(target_id)}"', payload.ui_tree
-    ):
-        raise HTTPException(
-            status_code=502,
-            detail=f"model returned target_node_id {action.target_node_id!r} not present in ui_tree",
-        )
+    if target_id is not None and action.action in ("CLICK", "LONG_PRESS", "TYPE"):
+        if not re.search(rf'id="{re.escape(target_id)}"', payload.ui_tree):
+            raise HTTPException(
+                status_code=502,
+                detail=f"model returned target_node_id {target_id!r} not present in ui_tree",
+            )
 
     return ActResponse(
         **action.model_dump(),

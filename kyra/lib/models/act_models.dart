@@ -17,12 +17,14 @@ class ActRequest {
 class ActResponse {
   final String action;
 
-  /// Null for terminal actions (COMPLETE/DONE) — there is no node to act on.
+  /// Null for non-node actions (SCROLL/OPEN_APP/BACK/HOME/WAIT/COMPLETE/DONE).
   final String? targetNodeId;
 
-  /// TYPE action payload; null for CLICK/COMPLETE.
+  /// TYPE action payload; null for non-TYPE actions.
   final String? text;
   final bool submit;
+  final String? direction;
+  final String? appName;
   final double latencyMs;
   final String model;
 
@@ -30,7 +32,9 @@ class ActResponse {
     required this.action,
     this.targetNodeId,
     this.text,
-    this.submit = true,
+    this.submit = false,
+    this.direction,
+    this.appName,
     required this.latencyMs,
     required this.model,
   });
@@ -41,7 +45,9 @@ class ActResponse {
     action: json['action'] as String,
     targetNodeId: json['target_node_id']?.toString(),
     text: json['text'] as String?,
-    submit: json['submit'] as bool? ?? true,
+    submit: json['submit'] as bool? ?? false,
+    direction: json['direction'] as String?,
+    appName: json['app_name'] as String?,
     latencyMs: (json['latency_ms'] as num).toDouble(),
     model: json['model'] as String? ?? '',
   );
@@ -51,6 +57,8 @@ class ActResponse {
     'action': action,
     if (targetNodeId != null) 'target_node_id': targetNodeId,
     if (action == 'TYPE') ...{'text': text ?? '', 'submit': submit},
+    if (action == 'SCROLL') ...{'direction': direction},
+    if (action == 'OPEN_APP') ...{'app_name': appName},
   };
 }
 

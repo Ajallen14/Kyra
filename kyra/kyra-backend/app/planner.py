@@ -80,7 +80,7 @@ async def generate_plan(
                 {"role": "system", "content": PLANNER_SYSTEM_PROMPT},
                 {"role": "user", "content": prompt},
             ],
-            "options": {"temperature": 0.0, "num_ctx": 2048, "num_predict": 256},
+            "options": {"temperature": 0.0, "num_ctx": 4096, "num_predict": 256},
         },
     )
     resp.raise_for_status()
